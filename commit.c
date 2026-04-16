@@ -212,6 +212,10 @@ int commit_create(const char *message, ObjectID *commit_id_out) {
     snprintf(commit.message, sizeof(commit.message), "%s", message);
 
     if (commit_serialize(&commit, &serialized, &serialized_len) != 0) return -1;
+    if (object_write(OBJ_COMMIT, serialized, serialized_len, commit_id_out) != 0) {
+        free(serialized);
+        return -1;
+    }
 
     free(serialized);
     return -1;
