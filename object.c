@@ -227,7 +227,79 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
 // The caller is responsible for calling free(*data_out).
 // Returns 0 on success, -1 on error (file not found, corrupt, etc.).
 int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out) {
-    // TODO: Implement
-    (void)id; (void)type_out; (void)data_out; (void)len_out;
-    return -1;
+    if (!id || !type_out || !data_out || !len_out) return -1;
+
+    char path[512];
+    object_path(id, path, sizeof(path));
+
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return -1;
+    }
+    long file_size_long = ftell(f);
+    if (file_size_long <= 0) {
+        fclose(f);
+        return -1;
+    }
+    size_t file_size = (size_t)file_size_long;
+    rewind(f);
+
+    uint8_t *buffer = malloc(file_size);
+    if (!buffer) {
+        fclose(f);
+        return -1;
+    }
+
+    size_t bytes_read = fread(buffer, 1, file_size, f);
+    fclose(f);
+    if (bytes_read != file_size) {
+        free(buffer);
+        return -1;
+    }
+
+    ObjectID actual;
+    compute_hash(buffer, file_size, &actual);
+    if (memcmp(actual.hash, id->hash, HASH_SIZE) != 0) {
+        free(buffer);
+        return -1;
+    }
+
+    uint8_t *nul = memchr(buffer, '\0', file_size);
+    if (!nul) {
+        free(buffer);
+        return -1;
+    }
+
+    char *space = memchr(buffer, ' ', (size_t)(nul - buffer));
+    if (!space) {
+        free(buffer);
+        return -1;
+    }
+
+    if (object_type_from_name((const char *)buffer, (size_t)(space - (char *)buffer), type_out) != 0) {
+        free(buffer);
+        return -1;
+    }
+
+    unsigned long long parsed_len = strtoull(space + 1, NULL, 10);
+    size_t payload_len = file_size - (size_t)((nul + 1) - buffer);
+    if ((size_t)parsed_len != payload_len) {
+        free(buffer);
+        return -1;
+    }
+
+    void *payload = malloc(payload_len > 0 ? payload_len : 1);
+    if (!payload) {
+        free(buffer);
+        return -1;
+    }
+    if (payload_len > 0) memcpy(payload, nul + 1, payload_len);
+
+    *data_out = payload;
+    *len_out = payload_len;
+    free(buffer);
+    return 0;
 }
