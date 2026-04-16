@@ -119,8 +119,24 @@ static int object_type_from_name(const char *name, size_t len, ObjectType *type_
 //
 // Returns 0 on success, -1 on error.
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out) {
-    // TODO: Implement
-    (void)type; (void)data; (void)len; (void)id_out;
+    if (!data || !id_out) return -1;
+
+    const char *type_name = object_type_name(type);
+    if (!type_name) return -1;
+
+    char header[64];
+    int header_len = snprintf(header, sizeof(header), "%s %zu", type_name, len);
+    if (header_len <= 0 || (size_t)header_len >= sizeof(header) - 1) return -1;
+
+    size_t full_len = (size_t)header_len + 1 + len;
+    uint8_t *full_object = malloc(full_len);
+    if (!full_object) return -1;
+
+    memcpy(full_object, header, (size_t)header_len);
+    full_object[header_len] = '\0';
+    if (len > 0) memcpy(full_object + header_len + 1, data, len);
+
+    free(full_object);
     return -1;
 }
 
