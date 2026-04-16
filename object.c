@@ -142,8 +142,66 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
         return 0;
     }
 
+    char final_path[512];
+    object_path(id_out, final_path, sizeof(final_path));
+
+    char shard_path[512];
+    snprintf(shard_path, sizeof(shard_path), "%s", final_path);
+    char *slash = strrchr(shard_path, '/');
+    if (!slash) {
+        free(full_object);
+        return -1;
+    }
+    *slash = '\0';
+
+    if (mkdir(shard_path, 0755) != 0 && access(shard_path, F_OK) != 0) {
+        free(full_object);
+        return -1;
+    }
+
+    char tmp_path[560];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", final_path);
+
+    int fd = open(tmp_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) {
+        free(full_object);
+        return -1;
+    }
+
+    size_t written_total = 0;
+    while (written_total < full_len) {
+        ssize_t w = write(fd, full_object + written_total, full_len - written_total);
+        if (w <= 0) {
+            close(fd);
+            unlink(tmp_path);
+            free(full_object);
+            return -1;
+        }
+        written_total += (size_t)w;
+    }
+
+    if (fsync(fd) != 0) {
+        close(fd);
+        unlink(tmp_path);
+        free(full_object);
+        return -1;
+    }
+    close(fd);
+
+    if (rename(tmp_path, final_path) != 0) {
+        unlink(tmp_path);
+        free(full_object);
+        return -1;
+    }
+
+    int dirfd = open(shard_path, O_RDONLY | O_DIRECTORY);
+    if (dirfd >= 0) {
+        fsync(dirfd);
+        close(dirfd);
+    }
+
     free(full_object);
-    return -1;
+    return 0;
 }
 
 // Read an object from the store.
