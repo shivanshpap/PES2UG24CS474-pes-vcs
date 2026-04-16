@@ -136,6 +136,12 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
     full_object[header_len] = '\0';
     if (len > 0) memcpy(full_object + header_len + 1, data, len);
 
+    compute_hash(full_object, full_len, id_out);
+    if (object_exists(id_out)) {
+        free(full_object);
+        return 0;
+    }
+
     free(full_object);
     return -1;
 }
