@@ -186,6 +186,7 @@ static int tree_build_level(const TreeIndexEntry *entries, int count, const char
     for (int i = 0; i < count; i++) {
         const char *rel_path;
         const char *slash;
+        int seen = 0;
 
         if (!path_is_in_dir(entries[i].path, prefix)) continue;
 
@@ -201,6 +202,38 @@ static int tree_build_level(const TreeIndexEntry *entries, int count, const char
             entry->mode = entries[i].mode;
             entry->hash = entries[i].hash;
             snprintf(entry->name, sizeof(entry->name), "%s", rel_path);
+            continue;
+        }
+
+        size_t dir_len = (size_t)(slash - rel_path);
+        for (int j = 0; j < tree.count; j++) {
+            if (tree.entries[j].mode == MODE_DIR &&
+                strlen(tree.entries[j].name) == dir_len &&
+                strncmp(tree.entries[j].name, rel_path, dir_len) == 0) {
+                seen = 1;
+                break;
+            }
+        }
+        if (!seen) {
+            TreeEntry *entry;
+            char child_prefix[512];
+
+            if (tree.count >= MAX_TREE_ENTRIES) return -1;
+            if (prefix_len + dir_len + 1 >= sizeof(child_prefix)) return -1;
+
+            memcpy(child_prefix, prefix, prefix_len);
+            memcpy(child_prefix + prefix_len, rel_path, dir_len);
+            child_prefix[prefix_len + dir_len] = '/';
+            child_prefix[prefix_len + dir_len + 1] = '\0';
+
+            entry = &tree.entries[tree.count++];
+            entry->mode = MODE_DIR;
+            memcpy(entry->name, rel_path, dir_len);
+            entry->name[dir_len] = '\0';
+
+            if (tree_build_level(entries, count, child_prefix, &entry->hash) != 0) {
+                return -1;
+            }
         }
     }
 
