@@ -60,6 +60,31 @@ int object_exists(const ObjectID *id) {
     return access(path, F_OK) == 0;
 }
 
+static const char *object_type_name(ObjectType type) {
+    switch (type) {
+        case OBJ_BLOB: return "blob";
+        case OBJ_TREE: return "tree";
+        case OBJ_COMMIT: return "commit";
+        default: return NULL;
+    }
+}
+
+static int object_type_from_name(const char *name, size_t len, ObjectType *type_out) {
+    if (len == 4 && strncmp(name, "blob", 4) == 0) {
+        *type_out = OBJ_BLOB;
+        return 0;
+    }
+    if (len == 4 && strncmp(name, "tree", 4) == 0) {
+        *type_out = OBJ_TREE;
+        return 0;
+    }
+    if (len == 6 && strncmp(name, "commit", 6) == 0) {
+        *type_out = OBJ_COMMIT;
+        return 0;
+    }
+    return -1;
+}
+
 // ─── TODO: Implement these ──────────────────────────────────────────────────
 
 // Write an object to the store.
