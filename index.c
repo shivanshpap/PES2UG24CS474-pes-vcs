@@ -23,6 +23,25 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <errno.h>
+#include <inttypes.h>
+
+// Forward declaration (implemented in object.c)
+int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out);
+
+static int compare_index_entries(const void *a, const void *b) {
+    return strcmp(((const IndexEntry *)a)->path, ((const IndexEntry *)b)->path);
+}
+
+static int write_index_dir_sync(void) {
+    int dir_fd = open(PES_DIR, O_RDONLY | O_DIRECTORY);
+    if (dir_fd < 0) return -1;
+    if (fsync(dir_fd) != 0) {
+        close(dir_fd);
+        return -1;
+    }
+    return close(dir_fd);
+}
 
 // ─── PROVIDED ────────────────────────────────────────────────────────────────
 
