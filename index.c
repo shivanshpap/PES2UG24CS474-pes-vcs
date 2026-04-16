@@ -241,6 +241,7 @@ int index_save(const Index *index) {
     f = NULL;
 
     if (rename(tmp_path, INDEX_FILE) != 0) goto cleanup;
+    if (write_index_dir_sync() != 0) goto cleanup;
 
     rc = 0;
 
