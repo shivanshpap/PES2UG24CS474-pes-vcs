@@ -170,6 +170,50 @@ static int load_index_entries(TreeIndexEntry *entries, int *count_out) {
     return 0;
 }
 
+static int path_is_in_dir(const char *path, const char *prefix) {
+    size_t prefix_len = strlen(prefix);
+    return strncmp(path, prefix, prefix_len) == 0;
+}
+
+static int tree_build_level(const TreeIndexEntry *entries, int count, const char *prefix, ObjectID *id_out) {
+    Tree tree;
+    void *data = NULL;
+    size_t len = 0;
+    size_t prefix_len = strlen(prefix);
+
+    tree.count = 0;
+
+    for (int i = 0; i < count; i++) {
+        const char *rel_path;
+        const char *slash;
+
+        if (!path_is_in_dir(entries[i].path, prefix)) continue;
+
+        rel_path = entries[i].path + prefix_len;
+        if (*rel_path == '\0') continue;
+
+        slash = strchr(rel_path, '/');
+        if (!slash) {
+            TreeEntry *entry;
+
+            if (tree.count >= MAX_TREE_ENTRIES) return -1;
+            entry = &tree.entries[tree.count++];
+            entry->mode = entries[i].mode;
+            entry->hash = entries[i].hash;
+            snprintf(entry->name, sizeof(entry->name), "%s", rel_path);
+        }
+    }
+
+    if (tree_serialize(&tree, &data, &len) != 0) return -1;
+    if (object_write(OBJ_TREE, data, len, id_out) != 0) {
+        free(data);
+        return -1;
+    }
+
+    free(data);
+    return 0;
+}
+
 // Build a tree hierarchy from the current index and write all tree
 // objects to the object store.
 //
