@@ -195,6 +195,8 @@ int head_update(const ObjectID *new_commit) {
 // Returns 0 on success, -1 on error.
 int commit_create(const char *message, ObjectID *commit_id_out) {
     Commit commit;
+    void *serialized = NULL;
+    size_t serialized_len = 0;
 
     if (!message || !commit_id_out) return -1;
     if (tree_from_index(&commit.tree) != 0) return -1;
@@ -205,5 +207,12 @@ int commit_create(const char *message, ObjectID *commit_id_out) {
         commit.has_parent = 0;
     }
 
+    snprintf(commit.author, sizeof(commit.author), "%s", pes_author());
+    commit.timestamp = (uint64_t)time(NULL);
+    snprintf(commit.message, sizeof(commit.message), "%s", message);
+
+    if (commit_serialize(&commit, &serialized, &serialized_len) != 0) return -1;
+
+    free(serialized);
     return -1;
 }
