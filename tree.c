@@ -128,6 +128,48 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 
 // ─── TODO: Implement these ──────────────────────────────────────────────────
 
+static int load_index_entries(TreeIndexEntry *entries, int *count_out) {
+    FILE *f;
+    char line[1024];
+    int count = 0;
+
+    *count_out = 0;
+
+    f = fopen(INDEX_FILE, "r");
+    if (!f) return 0;
+
+    while (fgets(line, sizeof(line), f)) {
+        char hash_hex[HASH_HEX_SIZE + 1];
+        uint64_t mtime_sec;
+        unsigned int size_bytes;
+        TreeIndexEntry *entry;
+
+        if (count >= MAX_INDEX_PATHS) {
+            fclose(f);
+            return -1;
+        }
+
+        entry = &entries[count];
+        if (sscanf(line, "%o %64s %" SCNu64 " %u %511[^\n]",
+                   &entry->mode, hash_hex, &mtime_sec, &size_bytes, entry->path) != 5) {
+            fclose(f);
+            return -1;
+        }
+        (void)mtime_sec;
+        (void)size_bytes;
+
+        if (hex_to_hash(hash_hex, &entry->hash) != 0) {
+            fclose(f);
+            return -1;
+        }
+        count++;
+    }
+
+    fclose(f);
+    *count_out = count;
+    return 0;
+}
+
 // Build a tree hierarchy from the current index and write all tree
 // objects to the object store.
 //
