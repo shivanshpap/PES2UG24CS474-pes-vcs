@@ -261,8 +261,50 @@ cleanup:
 //
 // Returns 0 on success, -1 on error.
 int index_add(Index *index, const char *path) {
-    // TODO: Implement file staging
-    // (See Lab Appendix for logical steps)
-    (void)index; (void)path;
+    struct stat st;
+    FILE *f = NULL;
+    void *data = NULL;
+    size_t read_len;
+    IndexEntry *entry;
+    ObjectID blob_id;
+
+    if (!index || !path) return -1;
+    if (stat(path, &st) != 0) return -1;
+    if (!S_ISREG(st.st_mode)) return -1;
+
+    data = malloc(st.st_size > 0 ? (size_t)st.st_size : 1);
+    if (!data) return -1;
+
+    f = fopen(path, "rb");
+    if (!f) goto cleanup;
+
+    read_len = fread(data, 1, (size_t)st.st_size, f);
+    if (read_len != (size_t)st.st_size) goto cleanup;
+    if (fclose(f) != 0) {
+        f = NULL;
+        goto cleanup;
+    }
+    f = NULL;
+
+    if (object_write(OBJ_BLOB, data, (size_t)st.st_size, &blob_id) != 0) goto cleanup;
+
+    entry = index_find(index, path);
+    if (!entry) {
+        if (index->count >= MAX_INDEX_ENTRIES) goto cleanup;
+        entry = &index->entries[index->count++];
+    }
+
+    entry->mode = (st.st_mode & S_IXUSR) ? 0100755 : 0100644;
+    entry->hash = blob_id;
+    entry->mtime_sec = (uint64_t)st.st_mtime;
+    entry->size = (uint32_t)st.st_size;
+    snprintf(entry->path, sizeof(entry->path), "%s", path);
+
+    free(data);
+    return index_save(index);
+
+cleanup:
+    if (f) fclose(f);
+    free(data);
     return -1;
 }
