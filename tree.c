@@ -261,8 +261,22 @@ static int tree_build_level(const TreeIndexEntry *entries, int count, const char
 //
 // Returns 0 on success, -1 on error.
 int tree_from_index(ObjectID *id_out) {
-    // TODO: Implement recursive tree building
-    // (See Lab Appendix for logical steps)
-    (void)id_out;
-    return -1;
+    TreeIndexEntry *entries;
+    int count;
+
+    if (!id_out) return -1;
+    entries = malloc(sizeof(*entries) * MAX_INDEX_PATHS);
+    if (!entries) return -1;
+    if (load_index_entries(entries, &count) != 0) {
+        free(entries);
+        return -1;
+    }
+
+    if (tree_build_level(entries, count, "", id_out) != 0) {
+        free(entries);
+        return -1;
+    }
+
+    free(entries);
+    return 0;
 }
