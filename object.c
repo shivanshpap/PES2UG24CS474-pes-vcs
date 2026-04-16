@@ -13,8 +13,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 #include <openssl/evp.h>
 
 // ─── PROVIDED ────────────────────────────────────────────────────────────────
@@ -69,20 +71,34 @@ static const char *object_type_name(ObjectType type) {
     }
 }
 
-static int object_type_from_name(const char *name, size_t len, ObjectType *type_out) {
-    if (len == 4 && strncmp(name, "blob", 4) == 0) {
+static int parse_object_type(const char *type_str, ObjectType *type_out) {
+    if (strcmp(type_str, "blob") == 0) {
         *type_out = OBJ_BLOB;
         return 0;
     }
-    if (len == 4 && strncmp(name, "tree", 4) == 0) {
+    if (strcmp(type_str, "tree") == 0) {
         *type_out = OBJ_TREE;
         return 0;
     }
-    if (len == 6 && strncmp(name, "commit", 6) == 0) {
+    if (strcmp(type_str, "commit") == 0) {
         *type_out = OBJ_COMMIT;
         return 0;
     }
     return -1;
+}
+
+static int write_all(int fd, const void *buf, size_t len) {
+    const unsigned char *p = (const unsigned char *)buf;
+    while (len > 0) {
+        ssize_t written = write(fd, p, len);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        p += (size_t)written;
+        len -= (size_t)written;
+    }
+    return 0;
 }
 
 // ─── TODO: Implement these ──────────────────────────────────────────────────
@@ -119,89 +135,79 @@ static int object_type_from_name(const char *name, size_t len, ObjectType *type_
 //
 // Returns 0 on success, -1 on error.
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out) {
-    if (!data || !id_out) return -1;
-
-    const char *type_name = object_type_name(type);
-    if (!type_name) return -1;
-
-    char header[64];
-    int header_len = snprintf(header, sizeof(header), "%s %zu", type_name, len);
-    if (header_len <= 0 || (size_t)header_len >= sizeof(header) - 1) return -1;
-
-    size_t full_len = (size_t)header_len + 1 + len;
-    uint8_t *full_object = malloc(full_len);
-    if (!full_object) return -1;
-
-    memcpy(full_object, header, (size_t)header_len);
-    full_object[header_len] = '\0';
-    if (len > 0) memcpy(full_object + header_len + 1, data, len);
-
-    compute_hash(full_object, full_len, id_out);
-    if (object_exists(id_out)) {
-        free(full_object);
-        return 0;
-    }
-
+    int rc = -1;
+    int fd = -1;
+    int dir_fd = -1;
+    char *object_buf = NULL;
+    char shard_dir[512];
     char final_path[512];
-    object_path(id_out, final_path, sizeof(final_path));
+    char temp_path[640] = "";
+    const char *type_name = object_type_name(type);
+    int header_len;
+    size_t object_len;
+    ObjectID id;
+    char hex[HASH_HEX_SIZE + 1];
 
-    char shard_path[512];
-    snprintf(shard_path, sizeof(shard_path), "%s", final_path);
-    char *slash = strrchr(shard_path, '/');
-    if (!slash) {
-        free(full_object);
-        return -1;
+    if (!type_name || !id_out || (len > 0 && !data)) return -1;
+
+    header_len = snprintf(NULL, 0, "%s %zu", type_name, len);
+    if (header_len < 0) return -1;
+
+    object_len = (size_t)header_len + 1 + len;
+    object_buf = malloc(object_len);
+    if (!object_buf) return -1;
+
+    if (snprintf(object_buf, (size_t)header_len + 1, "%s %zu", type_name, len) != header_len) {
+        goto cleanup;
     }
-    *slash = '\0';
+    object_buf[header_len] = '\0';
+    if (len > 0) memcpy(object_buf + header_len + 1, data, len);
 
-    if (mkdir(shard_path, 0755) != 0 && access(shard_path, F_OK) != 0) {
-        free(full_object);
-        return -1;
-    }
+    compute_hash(object_buf, object_len, &id);
+    *id_out = id;
 
-    char tmp_path[560];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", final_path);
-
-    int fd = open(tmp_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    if (fd < 0) {
-        free(full_object);
-        return -1;
-    }
-
-    size_t written_total = 0;
-    while (written_total < full_len) {
-        ssize_t w = write(fd, full_object + written_total, full_len - written_total);
-        if (w <= 0) {
-            close(fd);
-            unlink(tmp_path);
-            free(full_object);
-            return -1;
-        }
-        written_total += (size_t)w;
+    if (object_exists(&id)) {
+        rc = 0;
+        goto cleanup;
     }
 
-    if (fsync(fd) != 0) {
-        close(fd);
-        unlink(tmp_path);
-        free(full_object);
-        return -1;
+    hash_to_hex(&id, hex);
+    if (snprintf(shard_dir, sizeof(shard_dir), "%s/%.2s", OBJECTS_DIR, hex) >= (int)sizeof(shard_dir)) {
+        goto cleanup;
     }
-    close(fd);
+    object_path(&id, final_path, sizeof(final_path));
 
-    if (rename(tmp_path, final_path) != 0) {
-        unlink(tmp_path);
-        free(full_object);
-        return -1;
+    if (mkdir(shard_dir, 0755) != 0 && errno != EEXIST) goto cleanup;
+
+    if (snprintf(temp_path, sizeof(temp_path), "%s/.tmp-%ld-%ld", shard_dir, (long)getpid(), (long)random()) >= (int)sizeof(temp_path)) {
+        goto cleanup;
     }
 
-    int dirfd = open(shard_path, O_RDONLY | O_DIRECTORY);
-    if (dirfd >= 0) {
-        fsync(dirfd);
-        close(dirfd);
-    }
+    fd = open(temp_path, O_CREAT | O_WRONLY | O_TRUNC | O_EXCL, 0644);
+    if (fd < 0) goto cleanup;
 
-    free(full_object);
-    return 0;
+    if (write_all(fd, object_buf, object_len) != 0) goto cleanup;
+    if (fsync(fd) != 0) goto cleanup;
+    if (close(fd) != 0) {
+        fd = -1;
+        goto cleanup;
+    }
+    fd = -1;
+
+    if (rename(temp_path, final_path) != 0) goto cleanup;
+
+    dir_fd = open(shard_dir, O_RDONLY | O_DIRECTORY);
+    if (dir_fd < 0) goto cleanup;
+    if (fsync(dir_fd) != 0) goto cleanup;
+
+    rc = 0;
+
+cleanup:
+    if (dir_fd >= 0) close(dir_fd);
+    if (fd >= 0) close(fd);
+    if (rc != 0) unlink(temp_path);
+    free(object_buf);
+    return rc;
 }
 
 // Read an object from the store.
@@ -227,79 +233,80 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
 // The caller is responsible for calling free(*data_out).
 // Returns 0 on success, -1 on error (file not found, corrupt, etc.).
 int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out) {
+    FILE *f = NULL;
+    void *file_buf = NULL;
+    void *data_buf = NULL;
+    char path[512];
+    long file_size_long;
+    size_t file_size;
+    void *nul_pos;
+    char *header_copy = NULL;
+    char *space_pos;
+    char *len_str;
+    char *endptr;
+    size_t payload_len;
+    unsigned long long parsed_len;
+    ObjectType parsed_type;
+    ObjectID actual_id;
+    int rc = -1;
+
     if (!id || !type_out || !data_out || !len_out) return -1;
 
-    char path[512];
     object_path(id, path, sizeof(path));
+    f = fopen(path, "rb");
+    if (!f) goto cleanup;
 
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) goto cleanup;
+    file_size_long = ftell(f);
+    if (file_size_long < 0) goto cleanup;
+    if (fseek(f, 0, SEEK_SET) != 0) goto cleanup;
 
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return -1;
-    }
-    long file_size_long = ftell(f);
-    if (file_size_long <= 0) {
-        fclose(f);
-        return -1;
-    }
-    size_t file_size = (size_t)file_size_long;
-    rewind(f);
+    file_size = (size_t)file_size_long;
+    if (file_size == 0) goto cleanup;
 
-    uint8_t *buffer = malloc(file_size);
-    if (!buffer) {
-        fclose(f);
-        return -1;
-    }
+    file_buf = malloc(file_size);
+    if (!file_buf) goto cleanup;
+    if (fread(file_buf, 1, file_size, f) != file_size) goto cleanup;
 
-    size_t bytes_read = fread(buffer, 1, file_size, f);
-    fclose(f);
-    if (bytes_read != file_size) {
-        free(buffer);
-        return -1;
-    }
+    compute_hash(file_buf, file_size, &actual_id);
+    if (memcmp(actual_id.hash, id->hash, HASH_SIZE) != 0) goto cleanup;
 
-    ObjectID actual;
-    compute_hash(buffer, file_size, &actual);
-    if (memcmp(actual.hash, id->hash, HASH_SIZE) != 0) {
-        free(buffer);
-        return -1;
-    }
+    nul_pos = memchr(file_buf, '\0', file_size);
+    if (!nul_pos) goto cleanup;
 
-    uint8_t *nul = memchr(buffer, '\0', file_size);
-    if (!nul) {
-        free(buffer);
-        return -1;
-    }
+    header_copy = malloc((size_t)((char *)nul_pos - (char *)file_buf) + 1);
+    if (!header_copy) goto cleanup;
+    memcpy(header_copy, file_buf, (size_t)((char *)nul_pos - (char *)file_buf));
+    header_copy[(char *)nul_pos - (char *)file_buf] = '\0';
 
-    char *space = memchr(buffer, ' ', (size_t)(nul - buffer));
-    if (!space) {
-        free(buffer);
-        return -1;
-    }
+    space_pos = strchr(header_copy, ' ');
+    if (!space_pos) goto cleanup;
+    *space_pos = '\0';
 
-    if (object_type_from_name((const char *)buffer, (size_t)(space - (char *)buffer), type_out) != 0) {
-        free(buffer);
-        return -1;
-    }
+    if (parse_object_type(header_copy, &parsed_type) != 0) goto cleanup;
 
-    unsigned long long parsed_len = strtoull(space + 1, NULL, 10);
-    size_t payload_len = file_size - (size_t)((nul + 1) - buffer);
-    if ((size_t)parsed_len != payload_len) {
-        free(buffer);
-        return -1;
-    }
+    errno = 0;
+    len_str = space_pos + 1;
+    parsed_len = strtoull(len_str, &endptr, 10);
+    if (errno != 0 || endptr == len_str || *endptr != '\0') goto cleanup;
 
-    void *payload = malloc(payload_len > 0 ? payload_len : 1);
-    if (!payload) {
-        free(buffer);
-        return -1;
-    }
-    if (payload_len > 0) memcpy(payload, nul + 1, payload_len);
+    payload_len = file_size - ((size_t)((char *)nul_pos - (char *)file_buf) + 1);
+    if (parsed_len != payload_len) goto cleanup;
 
-    *data_out = payload;
+    data_buf = malloc(payload_len > 0 ? payload_len : 1);
+    if (!data_buf) goto cleanup;
+    if (payload_len > 0) memcpy(data_buf, (char *)nul_pos + 1, payload_len);
+
+    *type_out = parsed_type;
+    *data_out = data_buf;
     *len_out = payload_len;
-    free(buffer);
-    return 0;
+    data_buf = NULL;
+    rc = 0;
+
+cleanup:
+    if (f) fclose(f);
+    free(file_buf);
+    free(header_copy);
+    free(data_buf);
+    return rc;
 }

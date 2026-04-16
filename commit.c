@@ -195,10 +195,11 @@ int head_update(const ObjectID *new_commit) {
 // Returns 0 on success, -1 on error.
 int commit_create(const char *message, ObjectID *commit_id_out) {
     Commit commit;
-    void *serialized = NULL;
-    size_t serialized_len = 0;
+    void *data = NULL;
+    size_t len = 0;
 
     if (!message || !commit_id_out) return -1;
+
     if (tree_from_index(&commit.tree) != 0) return -1;
 
     if (head_read(&commit.parent) == 0) {
@@ -211,12 +212,13 @@ int commit_create(const char *message, ObjectID *commit_id_out) {
     commit.timestamp = (uint64_t)time(NULL);
     snprintf(commit.message, sizeof(commit.message), "%s", message);
 
-    if (commit_serialize(&commit, &serialized, &serialized_len) != 0) return -1;
-    if (object_write(OBJ_COMMIT, serialized, serialized_len, commit_id_out) != 0) {
-        free(serialized);
+    if (commit_serialize(&commit, &data, &len) != 0) return -1;
+    if (object_write(OBJ_COMMIT, data, len, commit_id_out) != 0) {
+        free(data);
         return -1;
     }
+    free(data);
 
-    free(serialized);
-    return -1;
+    if (head_update(commit_id_out) != 0) return -1;
+    return 0;
 }

@@ -136,7 +136,7 @@ static int load_index_entries(TreeIndexEntry *entries, int *count_out) {
     *count_out = 0;
 
     f = fopen(INDEX_FILE, "r");
-    if (!f) return 0;
+    if (!f) return 0; // No staged files yet -> empty tree
 
     while (fgets(line, sizeof(line), f)) {
         char hash_hex[HASH_HEX_SIZE + 1];

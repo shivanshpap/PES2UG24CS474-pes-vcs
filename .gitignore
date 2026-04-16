@@ -17,4 +17,12 @@ test_tree
 .vscode/
 .idea/
 
+# Temp / junk
+file*.txt
+index_demo_*.txt
+pes_asan
+render_terminal_image.py
+.report_tmp/
 
+
+.DS_Store
